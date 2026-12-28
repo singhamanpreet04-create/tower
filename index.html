@@ -316,8 +316,8 @@
     shake = 6;
     beep(180, 0.3, 'sawtooth', 0.1);
     const floors = blocks.length - 1;
-    contInfo.textContent = `You're at floor ${floors}. ${contLeft()} continue${contLeft() === 1 ? '' : 's'} left this run. ` +
-      `After that, a miss sends you back to the start.`;
+    contInfo.textContent = `You're at floor ${floors}. Continue keeps your score and resets the top floor to full width. ` +
+      `${contLeft()} continue${contLeft() === 1 ? '' : 's'} left; after that, a miss sends you back to the start.`;
     contBtn.textContent = PAYMENT.enabled && PAYMENT.label ? `Continue · ${PAYMENT.label}` : `Continue (${contLeft()} left)`;
     contBtn.disabled = false;
     hideBar();
@@ -335,7 +335,12 @@
     hideContinue();
     combo = 0;
     state = 'play';
-    spawn();                 // same tower, same width, fresh moving block
+    // reset the top floor to the full starting width (centred) so the player can recover
+    const top = blocks[blocks.length - 1];
+    top.w = START_W; top.x = (VW - START_W) / 2;
+    popups.push({ text: 'FLOOR RESET', x: VW / 2, wy: blocks.length * H, t: 0, c: '#9fd0ff' });
+    rings.push({ x: VW / 2, wy: (blocks.length - 1) * H + H / 2, r: START_W / 2, t: 0 });
+    spawn();                 // same tower and score, fresh moving block at full width
     beep(660, 0.2, 'triangle');
   });
   endBtn.addEventListener('click', () => { if (state === 'continue') { hideContinue(); endGame(); } });
