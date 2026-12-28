@@ -1,0 +1,74 @@
+{
+ "iss_sunrise": {
+  "file": "Sunrise from ISS.jpg",
+  "license": "No restrictions"
+ },
+ "earthrise": {
+  "file": "NASA-Apollo8-Dec24-Earthrise.jpg",
+  "license": "Public domain"
+ },
+ "earth": {
+  "file": "The Earth seen from Apollo 17.jpg",
+  "license": "Public domain"
+ },
+ "moon": {
+  "file": "FullMoon2010.jpg",
+  "license": "CC BY-SA 3.0"
+ },
+ "venus": {
+  "file": "Venus from Mariner 10.jpg",
+  "license": "Public domain"
+ },
+ "mars": {
+  "file": "OSIRIS Mars true color.jpg",
+  "license": "CC BY-SA 3.0 igo"
+ },
+ "jupiter": {
+  "file": "Jupiter and its shrunken Great Red Spot.jpg",
+  "license": "Public domain"
+ },
+ "saturn": {
+  "file": "Saturn during Equinox.jpg",
+  "license": "Public domain"
+ },
+ "uranus": {
+  "file": "Uranus2.jpg",
+  "license": "Public domain"
+ },
+ "neptune": {
+  "file": "Neptune Full.jpg",
+  "license": "Public domain"
+ },
+ "milkyway_bg": {
+  "file": "Solarsystemscope texture 8k stars milky way.jpg",
+  "license": "CC BY 4.0"
+ },
+ "milkyway": {
+  "file": "Milky Way Galaxy.jpg",
+  "license": "Public domain"
+ },
+ "andromeda": {
+  "file": "Andromeda Galaxy (with h-alpha).jpg",
+  "license": "CC BY 2.0"
+ },
+ "sombrero": {
+  "file": "Sombrero Galaxy in infrared light (Hubble Space Telescope and Spitzer Space Telescope).jpg",
+  "license": "Public domain"
+ },
+ "carina": {
+  "file": "Carina Nebula.jpg",
+  "license": "CC BY 4.0"
+ },
+ "pillars": {
+  "file": "Pillars of creation 2014 HST WFC3-UVIS full-res denoised.jpg",
+  "license": "Public domain"
+ },
+ "deepfield": {
+  "file": "Hubble ultra deep field high rez edit1.jpg",
+  "license": "Public domain"
+ },
+ "whirlpool": {
+  "file": "Messier51 sRGB.jpg",
+  "license": "Public domain"
+ }
+}

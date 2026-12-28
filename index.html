@@ -1,0 +1,707 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<title>Sky Tower — Build to the Beyond</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; touch-action: none; user-select: none; -webkit-user-select: none; }
+  canvas { display: block; width: 100vw; height: 100vh; }
+  #bar {
+    position: fixed; left: 50%; bottom: 18px; transform: translate(-50%, 0);
+    display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: center;
+    max-width: min(94vw, 560px); padding: 10px 14px; border-radius: 16px;
+    background: rgba(10, 14, 30, 0.78); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
+    border: 1px solid rgba(255,255,255,0.18); color: #fff; font: 600 14px system-ui, sans-serif;
+    box-shadow: 0 8px 30px rgba(0,0,0,0.5); transition: opacity .4s, transform .4s; z-index: 5;
+  }
+  #bar.hide { opacity: 0; pointer-events: none; transform: translate(-50%, 20px); }
+  #bar .msg { flex: 1 1 100%; text-align: center; font-weight: 500; opacity: .92; }
+  #bar .msg small { display: block; opacity: .7; margin-top: 2px; }
+  #bar button, #bar a.btn {
+    appearance: none; border: 0; cursor: pointer; text-decoration: none; color: #fff;
+    padding: 9px 18px; border-radius: 999px; font: 700 14px system-ui, sans-serif;
+    background: linear-gradient(135deg, #5b8cff, #8a5bff);
+  }
+  #bar a.btn.alt { background: linear-gradient(135deg, #ff7a59, #ffb347); }
+  #bar .x { background: transparent !important; padding: 6px 10px !important; opacity: .7; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="bar" class="hide">
+  <div class="msg"><span id="barMsg"></span><small>Feedback: singh.amanpreet04@gmail.com</small></div>
+  <button id="shareBtn" type="button">Share</button>
+  <a id="fbBtn" class="btn alt" href="#">Feedback</a>
+  <button id="closeBtn" class="x" type="button" aria-label="Dismiss">✕</button>
+</div>
+<script>
+(() => {
+  const canvas = document.getElementById('c');
+  const ctx = canvas.getContext('2d');
+
+  // ---------- constants ----------
+  const VW = 480;            // logical view width
+  const H = 40;              // floor height (px)
+  const START_W = 260;       // foundation width
+  const PERFECT_TOL = 5;     // px tolerance for a "perfect" drop
+  const REGROW_COMBO = 3;    // perfects in a row before the block regrows
+  const BASE_SPEED = 150;
+
+  // ---------- zones (by floor number) ----------
+  const ZONES = [
+    [0,   'Ground Level'],
+    [8,   'City Skyline'],
+    [18,  'Cloud Layer'],
+    [30,  'Stratosphere'],
+    [40,  'Low Earth Orbit'],
+    [52,  'Inner Planets'],
+    [75,  'Gas Giants'],
+    [105, 'Outer Solar System'],
+    [135, 'The Milky Way'],
+    [175, 'Intergalactic Space'],
+    [230, 'Beyond Everything'],
+  ];
+  const zoneAt = f => { let z = ZONES[0][1]; for (const [a, n] of ZONES) if (f >= a) z = n; return z; };
+
+  // sky colour keyframes: [floor, top, bottom]
+  const SKY = [
+    [0,   [74,163,255],  [191,230,255]],
+    [12,  [43,108,196],  [255,170,120]],
+    [26,  [11,29,74],    [59,61,143]],
+    [40,  [3,4,15],      [11,16,48]],
+    [100, [6,4,22],      [20,8,40]],
+    [140, [13,4,32],     [38,12,66]],
+    [180, [2,2,10],      [10,4,24]],
+    [240, [0,0,0],       [4,0,10]],
+  ];
+  const lerp = (a, b, t) => a + (b - a) * t;
+  const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+  function skyAt(f) {
+    let i = 0;
+    while (i < SKY.length - 2 && f > SKY[i + 1][0]) i++;
+    const [fa, ta, ba] = SKY[i], [fb, tb, bb] = SKY[i + 1];
+    const t = clamp((f - fa) / (fb - fa), 0, 1);
+    const mix = (x, y) => `rgb(${x.map((v, k) => Math.round(lerp(v, y[k], t))).join(',')})`;
+    return [mix(ta, tb), mix(ba, bb)];
+  }
+
+  // ---------- real NASA / ESA photographs (assets/*.jpg) ----------
+  const IMG = {};
+  ['cumulus', 'abovecloud', 'iss_sunrise', 'earthrise', 'earth', 'moon', 'venus', 'mars', 'jupiter', 'saturn',
+   'uranus', 'neptune', 'milkyway_bg', 'milkyway', 'andromeda', 'sombrero', 'carina', 'pillars', 'deepfield', 'whirlpool']
+    .forEach(k => { const im = new Image(); im.src = 'assets/' + k + '.jpg'; IMG[k] = im; });
+  const ok = k => IMG[k] && IMG[k].complete && IMG[k].naturalWidth > 0;
+
+  // Full-screen photo backdrops: [image, [fadeInStart, fullStart, fullEnd, fadeOutEnd] (floors), max alpha]
+  const PHOTO_BG = [
+    ['cumulus',      [-5, 0, 10, 18],     0.85],
+    ['abovecloud',   [10, 18, 30, 38],    0.92],
+    ['iss_sunrise',  [28, 36, 44, 52],    0.95],
+    ['earthrise',    [44, 50, 58, 72],    0.9],
+    ['milkyway_bg',  [55, 70, 128, 142],  0.9],
+    ['whirlpool',    [135, 145, 170, 182], 0.8],
+    ['andromeda',    [172, 184, 200, 212], 0.85],
+    ['carina',       [205, 216, 232, 246], 0.9],
+    ['pillars',      [238, 250, 262, 276], 0.9],
+    ['deepfield',    [268, 282, 9999, 9999], 0.95],
+  ];
+
+  // ---------- celestial objects: [floor, xFrac, radius, type, extra, imageKey] ----------
+  const BODIES = [
+    [34,  0.22, 120, 'earth',   null, 'earth'],
+    [44,  0.80, 34,  'moon',    null, 'moon'],
+    [56,  0.25, 32,  'planet',  ['#e8c27a', '#b98a3e'], 'venus'],
+    [64,  0.78, 40,  'planet',  ['#d9623a', '#7a2a14'], 'mars'],
+    [80,  0.30, 90,  'jupiter', null, 'jupiter'],
+    [98,  0.72, 70,  'saturn',  null, 'saturn'],
+    [112, 0.25, 46,  'planet',  ['#8fe3e8', '#3b8c99'], 'uranus'],
+    [126, 0.75, 46,  'planet',  ['#5a7bff', '#1c2a8a'], 'neptune'],
+    [150, 0.5,  200, 'galaxy',  null, 'milkyway'],
+    [185, 0.2,  90,  'galaxy',  null, 'sombrero'],
+    [205, 0.8,  80,  'galaxy',  null, 'milkyway'],
+    [225, 0.35, 110, 'nebula',  ['255,80,160'], 'pillars'],
+    [250, 0.7,  130, 'nebula',  ['80,160,255'], 'carina'],
+    [275, 0.3,  80,  'galaxy',  null, 'sombrero'],
+  ];
+
+  // square, edge-feathered copy of a photo (cached) so black-background space photos blend in
+  const FEATHER = {};
+  function feathered(k, inner) {
+    if (FEATHER[k]) return FEATHER[k];
+    const im = IMG[k], s = 640, m = Math.min(im.naturalWidth, im.naturalHeight);
+    const c = document.createElement('canvas'); c.width = c.height = s;
+    const g = c.getContext('2d');
+    g.drawImage(im, (im.naturalWidth - m) / 2, (im.naturalHeight - m) / 2, m, m, 0, 0, s, s);
+    g.globalCompositeOperation = 'destination-in';
+    const rg = g.createRadialGradient(s / 2, s / 2, (s / 2) * inner, s / 2, s / 2, s / 2);
+    rg.addColorStop(0, '#fff'); rg.addColorStop(1, 'rgba(255,255,255,0)');
+    g.fillStyle = rg; g.fillRect(0, 0, s, s);
+    return (FEATHER[k] = c);
+  }
+
+  // ---------- state ----------
+  let cw, ch, scale, viewH, baseY;
+  let blocks, cur, debris, popups, rings, combo, state, camPx, shake, bestScore;
+  let zoneBanner = { text: '', t: 0 }, lastZone = '';
+  let creditT = 99;                 // seconds since "Developed by" side tag was triggered
+  let playTime = 0, nextPromptAt = 40, barTimer = 0;
+  const AUTHOR = 'Amanpreet Singh', EMAIL = 'singh.amanpreet04@gmail.com';
+  let gameOverAt = 0, flash = 0;
+  bestScore = +localStorage.getItem('skytower-best') || 0;
+
+  // static decoration
+  const rnd = (a, b) => a + Math.random() * (b - a);
+  const stars = Array.from({ length: 260 }, () => ({
+    x: Math.random(), y: Math.random(), r: rnd(0.4, 1.8), par: rnd(0.05, 0.4), ph: Math.random() * 6.28,
+  }));
+  const clouds = Array.from({ length: 45 }, () => ({ a: rnd(3, 38), x: rnd(-40, VW + 40), s: rnd(0.7, 1.8) }));
+  const skyline = Array.from({ length: 14 }, (_, i) => ({ x: i * 40 - 20, w: rnd(24, 44), h: rnd(40, 150) }));
+  const galaxyDots = Array.from({ length: 900 }, () => {
+    const arm = Math.floor(Math.random() * 3);
+    const d = Math.pow(Math.random(), 0.6);
+    const ang = arm * 2.094 + d * 5 + rnd(-0.25, 0.25) * (1 - d * 0.5);
+    return { d, ang, s: rnd(0.4, 1.6), c: Math.random() };
+  });
+
+  function resize() {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    cw = canvas.width = Math.floor(window.innerWidth * dpr);
+    ch = canvas.height = Math.floor(window.innerHeight * dpr);
+    scale = Math.min(cw / VW, ch / 800);
+    viewH = ch / scale;
+    baseY = viewH * 0.74;
+  }
+  window.addEventListener('resize', resize);
+
+  // ---------- audio ----------
+  let actx;
+  function beep(freq, dur = 0.1, type = 'sine', vol = 0.12) {
+    try {
+      actx = actx || new (window.AudioContext || window.webkitAudioContext)();
+      const o = actx.createOscillator(), g = actx.createGain();
+      o.type = type; o.frequency.value = freq;
+      g.gain.setValueAtTime(vol, actx.currentTime);
+      g.gain.exponentialRampToValueAtTime(0.0001, actx.currentTime + dur);
+      o.connect(g); g.connect(actx.destination);
+      o.start(); o.stop(actx.currentTime + dur);
+    } catch (e) {}
+  }
+
+  // ---------- game logic ----------
+  const blockColor = i => `hsl(${(i * 11 + 200) % 360}, 75%, 58%)`;
+
+  function reset() {
+    blocks = [{ x: (VW - START_W) / 2, w: START_W, c: blockColor(0) }];
+    debris = []; popups = []; rings = [];
+    combo = 0; shake = 0; camPx = 0; flash = 0;
+    state = 'play';
+    lastZone = '';
+    hideBar();
+    // dev hook: index.html?floor=60 starts with a pre-built tower (handy for previewing zones)
+    const dbg = +new URLSearchParams(location.search).get('floor') || 0;
+    for (let i = 1; i <= dbg; i++) blocks.push({ x: (VW - START_W) / 2, w: START_W, c: blockColor(i) });
+    if (dbg) { camPx = Math.max(0, (dbg - 6) * H); lastZone = zoneAt(dbg); creditT = 0; }
+    spawn();
+  }
+
+  function spawn() {
+    const top = blocks[blocks.length - 1];
+    const n = blocks.length;
+    cur = {
+      x: Math.random() < 0.5 ? 0 : VW - top.w,
+      w: top.w,
+      dir: Math.random() < 0.5 ? 1 : -1,
+      speed: Math.min(BASE_SPEED + n * 3.2, 430),
+      c: blockColor(n),
+    };
+  }
+
+  function drop() {
+    if (state === 'over') {
+      if (performance.now() - gameOverAt > 600) reset();
+      return;
+    }
+    const top = blocks[blocks.length - 1];
+    const n = blocks.length;
+    const left = Math.max(cur.x, top.x);
+    const right = Math.min(cur.x + cur.w, top.x + top.w);
+    const overlap = right - left;
+
+    if (overlap <= 0) {
+      // total miss
+      debris.push({ x: cur.x, w: cur.w, wy: n * H, vy: 0, vx: cur.dir * 40, c: cur.c, rot: 0, vr: cur.dir * 0.8 });
+      endGame();
+      return;
+    }
+
+    if (Math.abs(cur.x - top.x) <= PERFECT_TOL) {
+      // perfect
+      combo++;
+      let w = top.w;
+      if (combo >= REGROW_COMBO) w = Math.min(START_W, w + 12);
+      const x = combo >= REGROW_COMBO ? top.x - (w - top.w) / 2 : top.x;
+      blocks.push({ x: clamp(x, 0, VW - w), w, c: cur.c });
+      rings.push({ x: top.x + top.w / 2, wy: n * H + H / 2, r: top.w / 2, t: 0 });
+      popups.push({ text: combo > 1 ? `PERFECT x${combo}` : 'PERFECT', x: VW / 2, wy: (n + 1) * H, t: 0, c: '#ffe36b' });
+      beep(520 + Math.min(combo, 8) * 80, 0.18, 'triangle');
+      flash = 0.25;
+    } else {
+      combo = 0;
+      // trim
+      const hangLeft = cur.x < top.x;
+      const cutW = cur.w - overlap;
+      const cutX = hangLeft ? cur.x : right;
+      debris.push({ x: cutX, w: cutW, wy: n * H, vy: 0, vx: hangLeft ? -30 : 30, c: cur.c, rot: 0, vr: hangLeft ? -0.9 : 0.9 });
+      blocks.push({ x: left, w: overlap, c: cur.c });
+      beep(220, 0.08, 'square', 0.08);
+      shake = 4;
+    }
+
+    // zone banner
+    const z = zoneAt(blocks.length - 1);
+    if (z !== lastZone) {
+      if (lastZone) { zoneBanner = { text: z, t: 0 }; creditT = 0; beep(880, 0.35, 'sine', 0.1); }
+      lastZone = z;
+    }
+    spawn();
+  }
+
+  function endGame() {
+    state = 'over';
+    gameOverAt = performance.now();
+    shake = 10;
+    const score = blocks.length - 1;
+    if (score > bestScore) { bestScore = score; localStorage.setItem('skytower-best', String(bestScore)); }
+    beep(120, 0.5, 'sawtooth', 0.12);
+    setTimeout(() => {
+      if (state === 'over') showBar(`Your tower reached ${score} floors (${zoneAt(score)}). Challenge a friend!`, 0, score);
+    }, 700);
+  }
+
+  // ---------- share / feedback bar ----------
+  const bar = document.getElementById('bar'), barMsg = document.getElementById('barMsg');
+  const shareBtn = document.getElementById('shareBtn'), fbBtn = document.getElementById('fbBtn'), closeBtn = document.getElementById('closeBtn');
+  let lastScore = 0;
+  function showBar(msg, autoHideSec, score) {
+    if (typeof score === 'number') lastScore = score;
+    barMsg.textContent = msg;
+    bar.classList.remove('hide');
+    barTimer = autoHideSec || 0;
+  }
+  function hideBar() { bar.classList.add('hide'); barTimer = 0; }
+  fbBtn.href = `mailto:${EMAIL}?subject=${encodeURIComponent('Sky Tower feedback')}&body=${encodeURIComponent(
+    'Hi Amanpreet,\n\nHere is my feedback on Sky Tower:\n\n')}`;
+  shareBtn.addEventListener('click', async () => {
+    const url = location.protocol.startsWith('http') ? location.href : '';
+    const text = `I built a tower ${lastScore ? lastScore + ' floors ' : ''}high — from the ground through the planets and out of the galaxy in Sky Tower! Can you beat it? (by ${AUTHOR})`;
+    try {
+      if (navigator.share) { await navigator.share({ title: 'Sky Tower', text, url: url || undefined }); return; }
+    } catch (e) { if (e && e.name === 'AbortError') return; }
+    try {
+      await navigator.clipboard.writeText(url ? `${text} ${url}` : text);
+      const old = shareBtn.textContent; shareBtn.textContent = 'Copied!';
+      setTimeout(() => (shareBtn.textContent = old), 1800);
+    } catch (e) { window.prompt('Copy this to share:', url ? `${text} ${url}` : text); }
+  });
+  closeBtn.addEventListener('click', hideBar);
+  // keep game input from firing while using the bar
+  for (const el of [bar]) {
+    el.addEventListener('pointerdown', e => e.stopPropagation());
+    el.addEventListener('keydown', e => e.stopPropagation());
+    el.addEventListener('click', e => { if (e.target.tagName === 'BUTTON') e.target.blur(); });
+  }
+
+  // ---------- input ----------
+  addEventListener('keydown', e => {
+    if (e.code === 'Space' || e.code === 'Enter' || e.code === 'ArrowDown') { e.preventDefault(); if (!e.repeat) drop(); }
+  });
+  canvas.addEventListener('pointerdown', e => { e.preventDefault(); drop(); });
+
+  // ---------- update ----------
+  function update(dt) {
+    const floors = blocks.length;
+    const targetCam = Math.max(0, (floors - 6) * H);
+    camPx += (targetCam - camPx) * Math.min(1, dt * 4);
+
+    creditT += dt;
+    if (barTimer > 0) { barTimer -= dt; if (barTimer <= 0) hideBar(); }
+    if (state === 'play') {
+      playTime += dt;
+      // after a while of playing, invite the player to share + send feedback
+      if (playTime >= nextPromptAt) {
+        nextPromptAt = playTime + 150;
+        showBar('Enjoying Sky Tower? Share it with friends or tell me what to improve!', 12);
+      }
+      cur.x += cur.dir * cur.speed * dt;
+      if (cur.x <= 0) { cur.x = 0; cur.dir = 1; }
+      if (cur.x + cur.w >= VW) { cur.x = VW - cur.w; cur.dir = -1; }
+    }
+
+    for (const d of debris) {
+      d.vy += 1600 * dt; d.wy -= d.vy * dt; d.x += d.vx * dt; d.rot += d.vr * dt;
+    }
+    debris = debris.filter(d => d.wy * 1 > camPx - viewH - 200);
+    for (const p of popups) p.t += dt;
+    popups = popups.filter(p => p.t < 1.1);
+    for (const r of rings) r.t += dt;
+    rings = rings.filter(r => r.t < 0.5);
+    zoneBanner.t += dt;
+    shake = Math.max(0, shake - dt * 30);
+    flash = Math.max(0, flash - dt);
+  }
+
+  // ---------- drawing helpers ----------
+  const sy = wy => baseY - (wy - camPx);   // world px -> logical screen y
+  const camFloors = () => camPx / H;
+
+  function drawBackground() {
+    const f = camFloors();
+    const [top, bot] = skyAt(f);
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    const g = ctx.createLinearGradient(0, 0, 0, ch);
+    g.addColorStop(0, top); g.addColorStop(1, bot);
+    ctx.fillStyle = g; ctx.fillRect(0, 0, cw, ch);
+
+    // real photographs behind everything (cross-faded by altitude)
+    const tNow = performance.now() / 1000;
+    for (const [key, [a0, a1, a2, a3], maxA] of PHOTO_BG) {
+      if (!ok(key) || f <= a0 || f >= a3) continue;
+      const alpha = f < a1 ? (f - a0) / (a1 - a0) : f > a2 ? (a3 - f) / (a3 - a2) : 1;
+      const im = IMG[key];
+      const zoom = 1.2;
+      const k = Math.max(cw / im.naturalWidth, ch / im.naturalHeight) * zoom;
+      const dw = im.naturalWidth * k, dh = im.naturalHeight * k;
+      const slackX = dw - cw, slackY = dh - ch;
+      const ox = -slackX / 2 + Math.sin(tNow / 25 + key.length) * slackX * 0.4;
+      const oy = -slackY / 2 + Math.sin(camPx / 900 + key.length) * slackY * 0.4;
+      ctx.globalAlpha = clamp(alpha, 0, 1) * maxA;
+      ctx.drawImage(im, ox, oy, dw, dh);
+    }
+    ctx.globalAlpha = 1;
+    // soft vignette so the tower stays readable on busy photos
+    const vg = ctx.createLinearGradient(0, 0, 0, ch);
+    vg.addColorStop(0, 'rgba(0,0,0,0.25)'); vg.addColorStop(0.5, 'rgba(0,0,0,0.05)'); vg.addColorStop(1, 'rgba(0,0,0,0.3)');
+    ctx.fillStyle = vg; ctx.fillRect(0, 0, cw, ch);
+
+    // stars
+    const starAlpha = clamp((f - 24) / 20, 0, 1);
+    if (starAlpha > 0) {
+      const t = performance.now() / 1000;
+      for (const s of stars) {
+        const y = ((s.y * ch + camPx * s.par * scale) % ch + ch) % ch;
+        ctx.globalAlpha = starAlpha * (0.5 + 0.5 * Math.sin(t * 2 + s.ph));
+        ctx.fillStyle = '#fff';
+        ctx.beginPath(); ctx.arc(s.x * cw, y, s.r * scale * 0.8, 0, 6.283); ctx.fill();
+      }
+      ctx.globalAlpha = 1;
+    }
+
+    // enter logical space
+    ctx.setTransform(scale, 0, 0, scale, (cw - VW * scale) / 2, 0);
+
+    // sun glow (early game)
+    if (f < 20) {
+      ctx.globalAlpha = 1 - f / 20;
+      const sg = ctx.createRadialGradient(380, sy(0) - 300 + camPx * 0.1, 10, 380, sy(0) - 300 + camPx * 0.1, 120);
+      sg.addColorStop(0, 'rgba(255,250,210,1)'); sg.addColorStop(1, 'rgba(255,230,150,0)');
+      ctx.fillStyle = sg; ctx.fillRect(-200, -200, VW + 400, viewH + 400);
+      ctx.globalAlpha = 1;
+    }
+
+    // clouds
+    const ca = clamp(1 - (f - 22) / 18, 0, 1);
+    if (ca > 0) {
+      ctx.fillStyle = `rgba(255,255,255,${0.75 * ca})`;
+      for (const c of clouds) {
+        const y = baseY - (c.a * H - camPx) * 0.7;
+        if (y < -60 || y > viewH + 60) continue;
+        const r = 22 * c.s;
+        ctx.beginPath();
+        ctx.arc(c.x, y, r, 0, 6.283); ctx.arc(c.x + r, y - r * 0.4, r * 1.1, 0, 6.283);
+        ctx.arc(c.x + r * 2, y, r, 0, 6.283); ctx.arc(c.x + r, y + r * 0.2, r * 1.1, 0, 6.283);
+        ctx.fill();
+      }
+    }
+
+    // celestial bodies
+    for (const [a, xf, r, type, extra, key] of BODIES) {
+      const y = baseY - (a * H - camPx) * 0.55;
+      if (y < -r * 2.6 || y > viewH + r * 2.6) continue;
+      if (ok(key) && drawPhotoBody(type, key, VW * xf, y, r)) continue;
+      drawBody(type, VW * xf, y, r, extra);
+    }
+
+    // ground & skyline
+    const gy = sy(0);
+    if (gy < viewH + 200) {
+      ctx.fillStyle = '#1a2a3a';
+      for (const b of skyline) ctx.fillRect(b.x, gy - b.h, b.w, b.h);
+      ctx.fillStyle = '#2f7d3a'; ctx.fillRect(-200, gy, VW + 400, 2000);
+      ctx.fillStyle = '#245f2d'; ctx.fillRect(-200, gy, VW + 400, 8);
+    }
+  }
+
+  function sphere(x, y, r, c1, c2) {
+    const g = ctx.createRadialGradient(x - r * 0.35, y - r * 0.35, r * 0.1, x, y, r);
+    g.addColorStop(0, c1); g.addColorStop(1, c2);
+    ctx.fillStyle = g; ctx.beginPath(); ctx.arc(x, y, r, 0, 6.283); ctx.fill();
+  }
+
+  function drawPhotoBody(type, key, x, y, r) {
+    const im = IMG[key];
+    ctx.save();
+    ctx.globalCompositeOperation = 'screen';   // black space background drops out
+    if (type === 'saturn') {
+      const w = r * 5.2, h = w * im.naturalHeight / im.naturalWidth;
+      ctx.translate(x, y); ctx.rotate(-0.25);
+      ctx.drawImage(im, -w / 2, -h / 2, w, h);
+    } else if (type === 'galaxy' || type === 'nebula') {
+      const s = r * 2.6, c = feathered(key, 0.35);
+      ctx.translate(x, y);
+      if (type === 'galaxy') ctx.rotate(performance.now() / 90000 + r);
+      ctx.globalAlpha = type === 'nebula' ? 0.85 : 1;
+      ctx.drawImage(c, -s / 2, -s / 2, s, s);
+    } else {
+      const s = r * 2.15, c = feathered(key, 0.86);
+      // atmospheric glow
+      const gg = ctx.createRadialGradient(x, y, r * 0.9, x, y, r * 1.35);
+      gg.addColorStop(0, key === 'earth' ? 'rgba(110,180,255,0.35)' : 'rgba(255,255,255,0.12)'); gg.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.fillStyle = gg; ctx.beginPath(); ctx.arc(x, y, r * 1.35, 0, 6.283); ctx.fill();
+      ctx.drawImage(c, x - s / 2, y - s / 2, s, s);
+    }
+    ctx.restore();
+    return true;
+  }
+
+  function drawBody(type, x, y, r, extra) {
+    ctx.save();
+    switch (type) {
+      case 'earth': {
+        sphere(x, y, r, '#6fc3ff', '#0b3d91');
+        ctx.save(); ctx.beginPath(); ctx.arc(x, y, r, 0, 6.283); ctx.clip();
+        ctx.fillStyle = 'rgba(70,170,90,0.9)';
+        ctx.beginPath(); ctx.ellipse(x - r * 0.3, y - r * 0.2, r * 0.35, r * 0.22, 0.5, 0, 6.283); ctx.fill();
+        ctx.beginPath(); ctx.ellipse(x + r * 0.35, y + r * 0.3, r * 0.3, r * 0.2, -0.3, 0, 6.283); ctx.fill();
+        ctx.restore();
+        ctx.strokeStyle = 'rgba(130,200,255,0.35)'; ctx.lineWidth = 6;
+        ctx.beginPath(); ctx.arc(x, y, r + 3, 0, 6.283); ctx.stroke();
+        break;
+      }
+      case 'moon': {
+        sphere(x, y, r, '#f0f0f0', '#7d7d86');
+        ctx.fillStyle = 'rgba(0,0,0,0.12)';
+        for (const [dx, dy, cr] of [[-0.3, -0.2, 0.2], [0.25, 0.1, 0.15], [-0.05, 0.4, 0.12]]) {
+          ctx.beginPath(); ctx.arc(x + dx * r, y + dy * r, cr * r, 0, 6.283); ctx.fill();
+        }
+        break;
+      }
+      case 'planet': sphere(x, y, r, extra[0], extra[1]); break;
+      case 'jupiter': {
+        sphere(x, y, r, '#f3d9b1', '#a8683a');
+        ctx.save(); ctx.beginPath(); ctx.arc(x, y, r, 0, 6.283); ctx.clip();
+        const bands = ['rgba(150,90,50,0.45)', 'rgba(255,235,200,0.35)', 'rgba(130,70,40,0.4)'];
+        for (let i = 0; i < 7; i++) {
+          ctx.fillStyle = bands[i % 3];
+          ctx.fillRect(x - r, y - r + (i * 2 * r) / 7 + 4, r * 2, r / 8);
+        }
+        ctx.fillStyle = 'rgba(200,70,40,0.8)';
+        ctx.beginPath(); ctx.ellipse(x + r * 0.3, y + r * 0.25, r * 0.18, r * 0.1, 0, 0, 6.283); ctx.fill();
+        ctx.restore();
+        break;
+      }
+      case 'saturn': {
+        ctx.strokeStyle = 'rgba(230,205,150,0.55)'; ctx.lineWidth = r * 0.16;
+        ctx.beginPath(); ctx.ellipse(x, y, r * 1.9, r * 0.5, -0.35, Math.PI, 6.283); ctx.stroke();
+        sphere(x, y, r, '#f5e2a8', '#a58848');
+        ctx.beginPath(); ctx.ellipse(x, y, r * 1.9, r * 0.5, -0.35, 0, Math.PI); ctx.stroke();
+        break;
+      }
+      case 'galaxy': {
+        const g = ctx.createRadialGradient(x, y, 0, x, y, r);
+        g.addColorStop(0, 'rgba(255,240,200,0.9)'); g.addColorStop(0.25, 'rgba(190,150,255,0.35)'); g.addColorStop(1, 'rgba(80,40,160,0)');
+        ctx.fillStyle = g; ctx.beginPath(); ctx.arc(x, y, r, 0, 6.283); ctx.fill();
+        ctx.translate(x, y); ctx.rotate(performance.now() / 60000 + r);
+        ctx.scale(1, 0.55);
+        for (const p of galaxyDots) {
+          const px = Math.cos(p.ang) * p.d * r, py = Math.sin(p.ang) * p.d * r;
+          ctx.fillStyle = p.c > 0.5 ? 'rgba(200,220,255,0.85)' : 'rgba(255,210,170,0.85)';
+          ctx.fillRect(px, py, p.s * (r / 120 + 0.6), p.s * (r / 120 + 0.6));
+        }
+        break;
+      }
+      case 'nebula': {
+        const g = ctx.createRadialGradient(x, y, 0, x, y, r);
+        g.addColorStop(0, `rgba(${extra[0]},0.35)`); g.addColorStop(1, `rgba(${extra[0]},0)`);
+        ctx.fillStyle = g; ctx.beginPath(); ctx.arc(x, y, r, 0, 6.283); ctx.fill();
+        break;
+      }
+    }
+    ctx.restore();
+  }
+
+  function drawBlock(x, wy, w, color, glow) {
+    const y = sy(wy + H);
+    if (y > viewH + 50 || y < -H) return;
+    const hl = camFloors() > 36;
+    if (hl || glow) { ctx.shadowColor = color; ctx.shadowBlur = hl ? 14 : 8; }
+    ctx.fillStyle = color; ctx.fillRect(x, y, w, H);
+    ctx.shadowBlur = 0;
+    // shading
+    ctx.fillStyle = 'rgba(255,255,255,0.22)'; ctx.fillRect(x, y, w, 4);
+    ctx.fillStyle = 'rgba(0,0,0,0.25)'; ctx.fillRect(x, y + H - 5, w, 5);
+    // windows
+    ctx.fillStyle = 'rgba(255,245,180,0.85)';
+    const cols = Math.floor((w - 12) / 22);
+    const start = x + (w - cols * 22) / 2 + 5;
+    for (let i = 0; i < cols; i++) ctx.fillRect(start + i * 22, y + 12, 12, 14);
+  }
+
+  function drawWorld() {
+    ctx.save();
+    if (shake > 0) ctx.translate(rnd(-shake, shake), rnd(-shake, shake));
+
+    // tower
+    for (let i = 0; i < blocks.length; i++) {
+      const b = blocks[i];
+      drawBlock(b.x, i * H, b.w, b.c, false);
+    }
+    // moving block
+    if (state === 'play') drawBlock(cur.x, blocks.length * H, cur.w, cur.c, true);
+
+    // guide line
+    if (state === 'play') {
+      const top = blocks[blocks.length - 1];
+      ctx.strokeStyle = 'rgba(255,255,255,0.18)'; ctx.setLineDash([4, 6]); ctx.lineWidth = 1;
+      const ty = sy(blocks.length * H);
+      ctx.beginPath(); ctx.moveTo(top.x, ty); ctx.lineTo(top.x, ty + 600); ctx.moveTo(top.x + top.w, ty); ctx.lineTo(top.x + top.w, ty + 600); ctx.stroke();
+      ctx.setLineDash([]);
+    }
+
+    // debris
+    for (const d of debris) {
+      ctx.save();
+      const cx = d.x + d.w / 2, cy = sy(d.wy + H / 2);
+      ctx.translate(cx, cy); ctx.rotate(d.rot);
+      ctx.fillStyle = d.c; ctx.globalAlpha = 0.9;
+      ctx.fillRect(-d.w / 2, -H / 2, d.w, H);
+      ctx.restore();
+    }
+
+    // rings
+    for (const r of rings) {
+      const k = r.t / 0.5;
+      ctx.strokeStyle = `rgba(255,240,150,${1 - k})`; ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.ellipse(r.x, sy(r.wy), r.r + k * 70, 10 + k * 18, 0, 0, 6.283); ctx.stroke();
+    }
+
+    // popups
+    ctx.textAlign = 'center';
+    for (const p of popups) {
+      ctx.globalAlpha = 1 - p.t / 1.1;
+      ctx.fillStyle = p.c; ctx.font = 'bold 26px system-ui, sans-serif';
+      ctx.fillText(p.text, p.x, sy(p.wy) - 20 - p.t * 50);
+    }
+    ctx.globalAlpha = 1;
+    ctx.restore();
+  }
+
+  function drawHUD() {
+    const floors = blocks.length - 1;
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#fff';
+    ctx.shadowColor = 'rgba(0,0,0,0.6)'; ctx.shadowBlur = 8;
+    ctx.font = 'bold 64px system-ui, sans-serif';
+    ctx.fillText(floors, VW / 2, 80);
+    ctx.font = '600 15px system-ui, sans-serif';
+    ctx.fillStyle = 'rgba(255,255,255,0.8)';
+    ctx.fillText(`${zoneAt(floors).toUpperCase()}  ·  BEST ${bestScore}`, VW / 2, 106);
+    ctx.shadowBlur = 0;
+
+    // zone banner
+    if (zoneBanner.text && zoneBanner.t < 3) {
+      const a = zoneBanner.t < 0.4 ? zoneBanner.t / 0.4 : zoneBanner.t > 2.4 ? (3 - zoneBanner.t) / 0.6 : 1;
+      ctx.globalAlpha = clamp(a, 0, 1);
+      ctx.fillStyle = '#fff'; ctx.shadowColor = '#7aa7ff'; ctx.shadowBlur = 20;
+      ctx.font = 'bold 34px system-ui, sans-serif';
+      ctx.fillText(zoneBanner.text, VW / 2, 190);
+      ctx.font = '600 14px system-ui, sans-serif';
+      ctx.fillText(`FLOOR ${floors}`, VW / 2, 214);
+      ctx.shadowBlur = 0; ctx.globalAlpha = 1;
+    }
+
+    if (state === 'play' && blocks.length === 1) {
+      ctx.fillStyle = 'rgba(255,255,255,0.85)'; ctx.font = '600 18px system-ui, sans-serif';
+      ctx.fillText('Tap / Space to drop the floor', VW / 2, viewH * 0.9);
+    }
+
+    if (state === 'over') {
+      ctx.fillStyle = 'rgba(0,0,0,0.55)'; ctx.fillRect(-300, 0, VW + 600, viewH);
+      ctx.fillStyle = '#fff'; ctx.shadowColor = '#000'; ctx.shadowBlur = 10;
+      ctx.font = 'bold 44px system-ui, sans-serif'; ctx.fillText('TOWER FELL', VW / 2, viewH * 0.36);
+      ctx.font = '600 22px system-ui, sans-serif';
+      ctx.fillText(`${floors} floors  ·  reached ${zoneAt(floors)}`, VW / 2, viewH * 0.36 + 44);
+      ctx.fillStyle = floors >= bestScore && floors > 0 ? '#ffe36b' : 'rgba(255,255,255,0.8)';
+      ctx.fillText(floors >= bestScore && floors > 0 ? 'NEW BEST!' : `Best ${bestScore}`, VW / 2, viewH * 0.36 + 80);
+      ctx.fillStyle = '#fff'; ctx.font = '600 18px system-ui, sans-serif';
+      ctx.fillText('Tap / Space to try again', VW / 2, viewH * 0.36 + 130);
+      ctx.shadowBlur = 0;
+      ctx.fillStyle = 'rgba(255,255,255,0.55)'; ctx.font = '500 11px system-ui, sans-serif';
+      ctx.fillText('Photos: NASA, ESA, ESO, Hubble/Cassini teams via Wikimedia Commons (see assets/credits.json)', VW / 2, viewH * 0.36 + 160);
+    }
+
+    if (flash > 0) {
+      ctx.fillStyle = `rgba(255,255,255,${flash * 0.5})`; ctx.fillRect(-300, 0, VW + 600, viewH);
+    }
+
+    drawCreditTag();
+  }
+
+  // "Developed by Amanpreet Singh" slides in on the side whenever the atmosphere/zone changes
+  function drawCreditTag() {
+    const DUR = 6;
+    if (creditT >= DUR) return;
+    const a = creditT < 0.6 ? creditT / 0.6 : creditT > DUR - 1 ? (DUR - creditT) / 1 : 1;
+    const e = 1 - Math.pow(1 - clamp(creditT / 0.6, 0, 1), 3);       // slide-in easing
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    const fs = Math.max(13, 15 * scale);
+    ctx.font = `600 ${fs}px system-ui, sans-serif`;
+    const label = `Developed by ${AUTHOR}`;
+    const tw = ctx.measureText(label).width;
+    const padX = fs * 0.9, h = fs * 2.1;
+    const x = cw - h * 0.2 - (1 - e) * h * 2;
+    const y = ch * 0.5;
+    ctx.translate(x, y); ctx.rotate(-Math.PI / 2);
+    ctx.globalAlpha = clamp(a, 0, 1);
+    // pill
+    const w = tw + padX * 2;
+    ctx.fillStyle = 'rgba(8,12,30,0.65)';
+    ctx.strokeStyle = 'rgba(160,190,255,0.55)'; ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    if (ctx.roundRect) ctx.roundRect(-w / 2, -h / 2, w, h, h / 2); else ctx.rect(-w / 2, -h / 2, w, h);
+    ctx.fill(); ctx.stroke();
+    ctx.fillStyle = '#fff'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.shadowColor = '#7aa7ff'; ctx.shadowBlur = 10;
+    ctx.fillText(label, 0, 1);
+    ctx.restore();
+  }
+
+  // ---------- main loop ----------
+  let last = performance.now();
+  function frame(now) {
+    const dt = Math.min(0.05, (now - last) / 1000); last = now;
+    update(dt);
+    drawBackground();
+    drawWorld();
+    drawHUD();
+    requestAnimationFrame(frame);
+  }
+
+  resize();
+  reset();
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
