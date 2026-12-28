@@ -45,6 +45,39 @@
   }
   #cont button:disabled { opacity: .6; cursor: wait; }
   #cont button.alt { background: rgba(255,255,255,0.12); font-weight: 600; font-size: 14px; }
+
+  /* pause button (top-right) + pause overlay */
+  #pauseBtn {
+    position: fixed; top: calc(12px + env(safe-area-inset-top, 0px)); right: calc(12px + env(safe-area-inset-right, 0px));
+    width: 44px; height: 44px; padding: 0; border-radius: 50%; cursor: pointer; z-index: 5;
+    display: flex; align-items: center; justify-content: center;
+    background: rgba(10, 14, 30, 0.55); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
+    border: 1px solid rgba(255,255,255,0.25); color: #fff; box-shadow: 0 4px 16px rgba(0,0,0,0.4);
+    transition: opacity .3s, transform .15s, background .2s;
+  }
+  #pauseBtn:hover { background: rgba(40, 60, 120, 0.7); }
+  #pauseBtn:active { transform: scale(0.92); }
+  #pauseBtn.hide { opacity: 0; pointer-events: none; }
+  #pauseBtn svg { width: 18px; height: 18px; fill: currentColor; }
+  #pause {
+    position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; z-index: 7;
+    background: rgba(0,0,0,0.5); backdrop-filter: blur(4px); -webkit-backdrop-filter: blur(4px);
+    transition: opacity .2s;
+  }
+  #pause.hide { opacity: 0; pointer-events: none; }
+  #pause .card {
+    display: flex; flex-direction: column; gap: 12px; align-items: center; text-align: center;
+    width: min(80vw, 280px); padding: 22px 18px; border-radius: 20px; color: #fff;
+    background: rgba(10, 14, 30, 0.88); border: 1px solid rgba(255,255,255,0.2); box-shadow: 0 10px 40px rgba(0,0,0,0.6);
+    font: 600 15px system-ui, sans-serif;
+  }
+  #pause h2 { margin: 0; font: 800 28px system-ui, sans-serif; letter-spacing: .05em; }
+  #pause p { margin: 0; font-weight: 500; opacity: .75; font-size: 13px; }
+  #pause button {
+    appearance: none; border: 0; cursor: pointer; color: #fff; width: 100%;
+    padding: 12px 18px; border-radius: 999px; font: 700 16px system-ui, sans-serif;
+    background: linear-gradient(135deg, #5b8cff, #8a5bff);
+  }
 </style>
 </head>
 <body>
@@ -54,6 +87,16 @@
   <button id="shareBtn" type="button">Share</button>
   <a id="fbBtn" class="btn alt" href="#">Feedback</a>
   <button id="closeBtn" class="x" type="button" aria-label="Dismiss">✕</button>
+</div>
+<button id="pauseBtn" class="hide" type="button" aria-label="Pause">
+  <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="4" width="5" height="16" rx="1.5"/><rect x="14" y="4" width="5" height="16" rx="1.5"/></svg>
+</button>
+<div id="pause" class="hide">
+  <div class="card">
+    <h2>PAUSED</h2>
+    <p>Press P or Esc to resume</p>
+    <button id="resumeBtn" type="button">Resume</button>
+  </div>
 </div>
 <div id="cont" class="hide">
   <h2>Missed!</h2>
@@ -184,6 +227,9 @@
   let playTime = 0, nextPromptAt = 40, barTimer = 0;
   const AUTHOR = 'Amanpreet Singh', EMAIL = 'singh.amanpreet04@gmail.com';
   let gameOverAt = 0, flash = 0, continuesUsed = 0;
+  let paused = false;
+  let scorePop = 0, scoreGold = 0;                       // score counter animation
+  let comboAlpha = 0, comboShown = 0, comboPop = 0;      // combo HUD
   bestScore = +localStorage.getItem('skytower-best') || 0;
 
   // static decoration
@@ -191,8 +237,70 @@
   const stars = Array.from({ length: 260 }, () => ({
     x: Math.random(), y: Math.random(), r: rnd(0.4, 1.8), par: rnd(0.05, 0.4), ph: Math.random() * 6.28,
   }));
-  const clouds = Array.from({ length: 45 }, () => ({ a: rnd(3, 38), x: rnd(-40, VW + 40), s: rnd(0.7, 1.8) }));
+  // Soft, pre-rendered cloud sprites (many overlapping gradient puffs, shaded underside)
+  function makeCloud() {
+    const c = document.createElement('canvas'); c.width = 320; c.height = 160;
+    const g = c.getContext('2d');
+    const n = 10;
+    for (let i = 0; i < n; i++) {
+      const t = i / (n - 1), hump = Math.sin(t * Math.PI);
+      const cx = 50 + t * 220 + rnd(-8, 8), r = 26 + hump * 26 + rnd(-6, 8), cy = 108 - hump * 26 + rnd(-8, 6);
+      const rg = g.createRadialGradient(cx, cy, r * 0.1, cx, cy, r);
+      rg.addColorStop(0, 'rgba(255,255,255,0.95)'); rg.addColorStop(0.55, 'rgba(255,255,255,0.55)'); rg.addColorStop(1, 'rgba(255,255,255,0)');
+      g.fillStyle = rg; g.beginPath(); g.arc(cx, cy, r, 0, 6.283); g.fill();
+    }
+    g.globalCompositeOperation = 'source-atop';
+    const sh = g.createLinearGradient(0, 40, 0, 135);
+    sh.addColorStop(0, 'rgba(255,255,255,0)'); sh.addColorStop(1, 'rgba(120,140,175,0.45)');
+    g.fillStyle = sh; g.fillRect(0, 0, 320, 160);
+    return c;
+  }
+  const CLOUD_SPR = Array.from({ length: 4 }, makeCloud);
+  // d = depth factor for parallax (small = far away: moves slowly, drifts slowly, smaller and fainter)
+  const clouds = Array.from({ length: 34 }, () => {
+    const d = rnd(0.3, 1);
+    return { a: rnd(2, 38), x: rnd(-200, VW + 200), d, v: (4 + 16 * d) * rnd(0.8, 1.2), s: (0.3 + 0.5 * d) * rnd(0.8, 1.25),
+             k: Math.floor(Math.random() * CLOUD_SPR.length), ph: rnd(0, 6.28) };
+  }).sort((p, q) => p.d - q.d);   // far first, near last
+
   const skyline = Array.from({ length: 14 }, (_, i) => ({ x: i * 40 - 20, w: rnd(24, 44), h: rnd(40, 150) }));
+  // distant building layers (parallax: they scroll slower than the tower, nearest layer is `skyline` at d = 1)
+  const LAYERS = [
+    { d: 0.3, color: 'rgba(125,155,195,0.6)', minW: 22, maxW: 46, minH: 70, maxH: 210 },
+    { d: 0.6, color: 'rgba(62,92,130,0.85)',  minW: 26, maxW: 48, minH: 50, maxH: 170 },
+  ];
+  for (const L of LAYERS) {
+    L.b = []; let x = -30;
+    while (x < VW + 30) { const w = rnd(L.minW, L.maxW); L.b.push({ x, w, h: rnd(L.minH, L.maxH) }); x += w + rnd(0, 6); }
+  }
+
+  // ---------- altitude (floors -> real distance, log-interpolated between landmarks) ----------
+  const LY = 9.4607e15;   // metres in a light-year
+  const ALT = [   // [floor, metres]
+    [0, 1], [8, 300], [18, 9000], [30, 5e4], [40, 4e5], [52, 3.844e8], [75, 7.78e11],
+    [105, 4.5e12], [135, 2.4e20], [175, 2.4e22], [230, 1.2e26], [280, 4.4e26],
+  ];
+  function altMetres(f) {
+    if (f <= 0) return 0;
+    let i = 0;
+    while (i < ALT.length - 2 && f > ALT[i + 1][0]) i++;
+    const [fa, ma] = ALT[i], [fb, mb] = ALT[i + 1];
+    const t = clamp((f - fa) / (fb - fa), 0, 1);
+    return Math.exp(lerp(Math.log(ma), Math.log(mb), t));
+  }
+  function fmtAlt(m) {
+    const nf = (v, d = 0) => v.toLocaleString('en-US', { maximumFractionDigits: d });
+    if (m < 1000) return `${nf(m)} m`;
+    if (m < 1e7) return `${nf(m / 1000, m < 1e4 ? 1 : 0)} km`;
+    if (m < 1e9) return `${nf(m / 1000)} km`;
+    if (m < 1e12) return `${nf(m / 1e9, 1)} million km`;
+    if (m < LY) return `${nf(m / 1e12, 1)} billion km`;
+    const ly = m / LY;
+    if (ly < 1e3) return `${nf(ly)} light-yrs`;
+    if (ly < 1e6) return `${nf(ly / 1e3, 1)}K light-yrs`;
+    if (ly < 1e9) return `${nf(ly / 1e6, 1)}M light-yrs`;
+    return `${nf(ly / 1e9, 1)}B light-yrs`;
+  }
   const galaxyDots = Array.from({ length: 900 }, () => {
     const arm = Math.floor(Math.random() * 3);
     const d = Math.pow(Math.random(), 0.6);
@@ -231,6 +339,7 @@
     blocks = [{ x: (VW - START_W) / 2, w: START_W, c: blockColor(0) }];
     debris = []; popups = []; rings = [];
     combo = 0; shake = 0; camPx = 0; flash = 0;
+    scorePop = 0; scoreGold = 0; comboAlpha = 0; comboShown = 0; comboPop = 0;
     state = 'play';
     lastZone = '';
     continuesUsed = 0;
@@ -259,7 +368,7 @@
       if (performance.now() - gameOverAt > 600) reset();
       return;
     }
-    if (state !== 'play') return;   // e.g. waiting on the "continue?" prompt
+    if (paused || state !== 'play') return;   // paused, or waiting on the "continue?" prompt
     const top = blocks[blocks.length - 1];
     const n = blocks.length;
     const left = Math.max(cur.x, top.x);
@@ -284,6 +393,7 @@
       popups.push({ text: combo > 1 ? `PERFECT x${combo}` : 'PERFECT', x: VW / 2, wy: (n + 1) * H, t: 0, c: '#ffe36b' });
       beep(520 + Math.min(combo, 8) * 80, 0.18, 'triangle');
       flash = 0.25;
+      scoreGold = 1; comboPop = 1;
     } else {
       combo = 0;
       // trim
@@ -295,6 +405,7 @@
       beep(220, 0.08, 'square', 0.08);
       shake = 4;
     }
+    scorePop = 1;
 
     // zone banner
     const z = zoneAt(blocks.length - 1);
@@ -395,8 +506,32 @@
   // ---------- input ----------
   addEventListener('keydown', e => {
     if (e.code === 'Space' || e.code === 'Enter' || e.code === 'ArrowDown') { e.preventDefault(); if (!e.repeat) drop(); }
+    if ((e.code === 'KeyP' || e.code === 'Escape') && !e.repeat) togglePause();
   });
   canvas.addEventListener('pointerdown', e => { e.preventDefault(); drop(); });
+
+  // ---------- pause ----------
+  const pauseBtn = document.getElementById('pauseBtn'), pauseEl = document.getElementById('pause'), resumeBtn = document.getElementById('resumeBtn');
+  function setPaused(p) {
+    if (p && state !== 'play') return;          // only pause an active run
+    paused = p;
+    pauseEl.classList.toggle('hide', !p);
+    if (!p) last = performance.now();           // avoid a time jump on resume
+  }
+  function togglePause() { setPaused(!paused); }
+  pauseBtn.addEventListener('click', () => setPaused(true));
+  resumeBtn.addEventListener('click', () => setPaused(false));
+  for (const el of [pauseBtn, pauseEl]) {
+    for (const t of ['pointerdown', 'keydown']) el.addEventListener(t, e => { if (t === 'pointerdown' || e.code === 'Space' || e.code === 'Enter') e.stopPropagation(); });
+    el.addEventListener('click', e => { if (e.currentTarget.tagName === 'BUTTON') e.currentTarget.blur(); else if (e.target.tagName === 'BUTTON') e.target.blur(); });
+  }
+  document.addEventListener('visibilitychange', () => { if (document.hidden) setPaused(true); });
+  // the pause button is only shown while a run is active
+  let pauseShown = false;
+  function syncPauseBtn() {
+    const want = state === 'play' || paused;
+    if (want !== pauseShown) { pauseShown = want; pauseBtn.classList.toggle('hide', !want); }
+  }
 
   // ---------- update ----------
   function update(dt) {
@@ -429,6 +564,19 @@
     zoneBanner.t += dt;
     shake = Math.max(0, shake - dt * 30);
     flash = Math.max(0, flash - dt);
+
+    // HUD animations
+    scorePop = Math.max(0, scorePop - dt * 3.5);
+    scoreGold = Math.max(0, scoreGold - dt * 1.6);
+    comboPop = Math.max(0, comboPop - dt * 4);
+    if (combo > 0) comboShown = combo;
+    comboAlpha = clamp(comboAlpha + (combo > 0 ? dt * 6 : -dt * 3), 0, 1);
+
+    // clouds drift on the wind (faster when closer); wrap around off-screen
+    for (const c of clouds) {
+      c.x += c.v * dt;
+      if (c.x > VW + 220) c.x = -220 - rnd(0, 150);
+    }
   }
 
   // ---------- drawing helpers ----------
@@ -492,16 +640,16 @@
     // clouds
     const ca = clamp(1 - (f - 22) / 18, 0, 1);
     if (ca > 0) {
-      ctx.fillStyle = `rgba(255,255,255,${0.75 * ca})`;
       for (const c of clouds) {
-        const y = baseY - (c.a * H - camPx) * 0.7;
-        if (y < -60 || y > viewH + 60) continue;
-        const r = 22 * c.s;
-        ctx.beginPath();
-        ctx.arc(c.x, y, r, 0, 6.283); ctx.arc(c.x + r, y - r * 0.4, r * 1.1, 0, 6.283);
-        ctx.arc(c.x + r * 2, y, r, 0, 6.283); ctx.arc(c.x + r, y + r * 0.2, r * 1.1, 0, 6.283);
-        ctx.fill();
+        const spr = CLOUD_SPR[c.k];
+        const w = spr.width * c.s, h = spr.height * c.s;
+        // parallax: each cloud scrolls with the camera at its own depth factor, plus a gentle bob
+        const y = baseY - (c.a * H - camPx) * c.d + Math.sin(tNow * 0.25 + c.ph) * 3 * c.d;
+        if (y + h / 2 < 0 || y - h / 2 > viewH) continue;
+        ctx.globalAlpha = ca * (0.35 + 0.6 * c.d);
+        ctx.drawImage(spr, c.x - w / 2, y - h / 2, w, h);
       }
+      ctx.globalAlpha = 1;
     }
 
     // celestial bodies
@@ -515,6 +663,17 @@
     // ground & skyline
     const gy = sy(0);
     if (gy < viewH + 200) {
+      // distant building layers: scroll slower than the tower (parallax), run down to the ground behind the near skyline
+      for (const L of LAYERS) {
+        const base = baseY + camPx * L.d;
+        if (base - L.maxH > viewH) continue;
+        ctx.fillStyle = L.color;
+        for (const b of L.b) {
+          const top = base - b.h;
+          if (top > viewH) continue;
+          ctx.fillRect(b.x, top, b.w, gy - top + 2);
+        }
+      }
       ctx.fillStyle = '#1a2a3a';
       for (const b of skyline) ctx.fillRect(b.x, gy - b.h, b.w, b.h);
       ctx.fillStyle = '#2f7d3a'; ctx.fillRect(-200, gy, VW + 400, 2000);
@@ -686,13 +845,98 @@
     ctx.restore();
   }
 
+  // current perfect-drop streak, with pips showing progress toward the "block grows" bonus
+  function drawCombo() {
+    if (comboAlpha <= 0.01 || state === 'over') return;
+    const n = comboShown, heat = `hsl(${Math.max(8, 48 - n * 5)}, 100%, 62%)`;
+    const grows = n >= REGROW_COMBO;
+    const label = `COMBO ×${n}`;
+    ctx.save();
+    ctx.globalAlpha = comboAlpha;
+    ctx.textBaseline = 'middle'; ctx.textAlign = 'left';
+    ctx.font = '800 17px system-ui, sans-serif';
+    const tw = ctx.measureText(label).width, pipW = REGROW_COMBO * 13 + 6;
+    const w = tw + pipW + 34, h = 28, cx = VW / 2, cy = 156;
+    const s = 1 + 0.25 * Math.sin(clamp(comboPop, 0, 1) * Math.PI * 0.5);
+    ctx.translate(cx, cy); ctx.scale(s, s);
+    ctx.fillStyle = 'rgba(8,12,30,0.55)'; ctx.strokeStyle = heat; ctx.lineWidth = 1.5;
+    ctx.shadowColor = heat; ctx.shadowBlur = grows ? 16 : 8;
+    ctx.beginPath(); if (ctx.roundRect) ctx.roundRect(-w / 2, -h / 2, w, h, h / 2); else ctx.rect(-w / 2, -h / 2, w, h);
+    ctx.fill(); ctx.stroke();
+    ctx.shadowBlur = 0;
+    ctx.fillStyle = heat; ctx.fillText(label, -w / 2 + 16, 1);
+    for (let i = 0; i < REGROW_COMBO; i++) {
+      const px = -w / 2 + 16 + tw + 14 + i * 13;
+      ctx.fillStyle = i < n ? heat : 'rgba(255,255,255,0.2)';
+      ctx.beginPath(); ctx.arc(px, 0, 4, 0, 6.283); ctx.fill();
+    }
+    ctx.restore();
+    if (grows) {
+      ctx.save(); ctx.globalAlpha = comboAlpha * 0.9; ctx.textAlign = 'center';
+      ctx.font = '700 11px system-ui, sans-serif'; ctx.fillStyle = heat;
+      ctx.fillText('BLOCK GROWS +12', VW / 2, cy + 26);
+      ctx.restore();
+    }
+  }
+
+  // altitude gauge on the left edge: a ruler of zones with a marker at the tower's current height + real distance readout
+  function drawAltitude(floors) {
+    const gh = clamp(viewH * 0.3, 140, 260), x = 18, y0 = 170, yb = y0 + gh;
+    const zi = ZONES.reduce((k, [a], i) => (floors >= a ? i : k), 0);
+    const za = ZONES[zi][0], zb = ZONES[zi + 1] ? ZONES[zi + 1][0] : za + 60;
+    const t = clamp((zi + clamp((floors - za) / (zb - za), 0, 1)) / (ZONES.length - 1), 0, 1);
+    const my = yb - t * gh;
+    ctx.save();
+    ctx.textBaseline = 'middle'; ctx.textAlign = 'left';
+    ctx.font = '700 9px system-ui, sans-serif'; ctx.fillStyle = 'rgba(255,255,255,0.6)';
+    ctx.shadowColor = 'rgba(0,0,0,0.7)'; ctx.shadowBlur = 4;
+    ctx.fillText('ALTITUDE', 10, y0 - 14);
+    // rail + filled part
+    ctx.lineCap = 'round'; ctx.lineWidth = 3;
+    ctx.strokeStyle = 'rgba(255,255,255,0.2)'; ctx.beginPath(); ctx.moveTo(x, yb); ctx.lineTo(x, y0); ctx.stroke();
+    ctx.strokeStyle = '#8fb4ff'; ctx.beginPath(); ctx.moveTo(x, yb); ctx.lineTo(x, my); ctx.stroke();
+    // zone ticks
+    for (let i = 0; i < ZONES.length; i++) {
+      const ty = yb - (i / (ZONES.length - 1)) * gh;
+      ctx.fillStyle = i <= zi ? '#cfe0ff' : 'rgba(255,255,255,0.3)';
+      ctx.beginPath(); ctx.arc(x, ty, i === zi ? 0 : 2.5, 0, 6.283); ctx.fill();
+    }
+    // marker + readout
+    ctx.shadowColor = '#7aa7ff'; ctx.shadowBlur = 12;
+    ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(x, my, 6, 0, 6.283); ctx.fill();
+    ctx.shadowBlur = 4; ctx.shadowColor = 'rgba(0,0,0,0.8)';
+    ctx.font = '800 13px system-ui, sans-serif'; ctx.fillStyle = '#fff';
+    ctx.fillText(fmtAlt(altMetres(floors)), x + 14, my - 7);
+    ctx.font = '600 10px system-ui, sans-serif'; ctx.fillStyle = 'rgba(255,255,255,0.7)';
+    ctx.fillText(ZONES[zi][1], x + 14, my + 7);
+    ctx.restore();
+  }
+
   function drawHUD() {
     const floors = blocks.length - 1;
     ctx.textAlign = 'center';
+
+    // score counter: gradient fill + glow, pops on every new floor, flashes gold on a perfect drop
+    {
+      const pop = Math.sin(clamp(scorePop, 0, 1) * Math.PI * 0.5);
+      ctx.save();
+      ctx.translate(VW / 2, 80); ctx.scale(1 + 0.3 * pop, 1 + 0.3 * pop);
+      ctx.font = '800 64px system-ui, sans-serif';
+      ctx.lineJoin = 'round'; ctx.lineWidth = 5; ctx.strokeStyle = 'rgba(10,20,60,0.45)';
+      ctx.shadowColor = 'rgba(122,167,255,0.9)'; ctx.shadowBlur = 8 + 18 * pop;
+      ctx.strokeText(floors, 0, 0);
+      const gr = ctx.createLinearGradient(0, -48, 0, 0);
+      gr.addColorStop(0, '#ffffff'); gr.addColorStop(1, '#a9c7ff');
+      ctx.fillStyle = gr; ctx.fillText(floors, 0, 0);
+      if (scoreGold > 0) {
+        const gg = ctx.createLinearGradient(0, -48, 0, 0);
+        gg.addColorStop(0, '#fff6c2'); gg.addColorStop(1, '#ffc93d');
+        ctx.globalAlpha = scoreGold; ctx.shadowColor = '#ffd94d'; ctx.fillStyle = gg; ctx.fillText(floors, 0, 0);
+      }
+      ctx.restore();
+    }
     ctx.fillStyle = '#fff';
     ctx.shadowColor = 'rgba(0,0,0,0.6)'; ctx.shadowBlur = 8;
-    ctx.font = 'bold 64px system-ui, sans-serif';
-    ctx.fillText(floors, VW / 2, 80);
     ctx.font = '600 15px system-ui, sans-serif';
     ctx.fillStyle = 'rgba(255,255,255,0.8)';
     ctx.fillText(`${zoneAt(floors).toUpperCase()}  ·  BEST ${bestScore}`, VW / 2, 106);
@@ -700,6 +944,9 @@
     ctx.fillStyle = contLeft() > 0 ? '#9fd0ff' : 'rgba(255,255,255,0.55)';
     ctx.fillText('CONTINUES  ' + '●'.repeat(contLeft()) + '○'.repeat(continuesUsed), VW / 2, 126);
     ctx.shadowBlur = 0;
+
+    drawCombo();
+    drawAltitude(floors);
 
     // zone banner
     if (zoneBanner.text && zoneBanner.t < 3) {
@@ -831,7 +1078,8 @@
   let last = performance.now();
   function frame(now) {
     const dt = Math.min(0.05, (now - last) / 1000); last = now;
-    update(dt);
+    if (!paused) update(dt);
+    syncPauseBtn();
     drawBackground();
     drawWorld();
     drawHUD();
