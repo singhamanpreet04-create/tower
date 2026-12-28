@@ -25,6 +25,26 @@
   }
   #bar a.btn.alt { background: linear-gradient(135deg, #ff7a59, #ffb347); }
   #bar .x { background: transparent !important; padding: 6px 10px !important; opacity: .7; }
+
+  /* "continue?" prompt shown after a missed drop */
+  #cont {
+    position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%);
+    display: flex; flex-direction: column; gap: 10px; align-items: center; text-align: center;
+    width: min(88vw, 340px); padding: 20px 18px; border-radius: 20px;
+    background: rgba(10, 14, 30, 0.85); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
+    border: 1px solid rgba(255,255,255,0.2); color: #fff; font: 600 15px system-ui, sans-serif;
+    box-shadow: 0 10px 40px rgba(0,0,0,0.6); transition: opacity .3s, transform .3s; z-index: 6;
+  }
+  #cont.hide { opacity: 0; pointer-events: none; transform: translate(-50%, -46%); }
+  #cont h2 { margin: 0; font: 800 26px system-ui, sans-serif; }
+  #cont p { margin: 0; font-weight: 500; opacity: .85; }
+  #cont button {
+    appearance: none; border: 0; cursor: pointer; color: #fff; width: 100%;
+    padding: 12px 18px; border-radius: 999px; font: 700 16px system-ui, sans-serif;
+    background: linear-gradient(135deg, #5b8cff, #8a5bff);
+  }
+  #cont button:disabled { opacity: .6; cursor: wait; }
+  #cont button.alt { background: rgba(255,255,255,0.12); font-weight: 600; font-size: 14px; }
 </style>
 </head>
 <body>
@@ -34,6 +54,12 @@
   <button id="shareBtn" type="button">Share</button>
   <a id="fbBtn" class="btn alt" href="#">Feedback</a>
   <button id="closeBtn" class="x" type="button" aria-label="Dismiss">✕</button>
+</div>
+<div id="cont" class="hide">
+  <h2>Missed!</h2>
+  <p id="contInfo"></p>
+  <button id="contBtn" type="button">Continue</button>
+  <button id="endBtn" class="alt" type="button">End run</button>
 </div>
 <script>
 (() => {
@@ -47,6 +73,16 @@
   const PERFECT_TOL = 5;     // px tolerance for a "perfect" drop
   const REGROW_COMBO = 3;    // perfects in a row before the block regrows
   const BASE_SPEED = 150;
+  const MAX_CONTINUES = 2;   // continues allowed per run; after that the next miss ends the run (restart from floor 0)
+
+  // Payment hook. While `enabled` is false, continues are free.
+  // To charge: set enabled = true, set `label` (e.g. '₹10'), and make charge() open your
+  // checkout (Razorpay / Stripe / UPI) and resolve true only after the server has verified the payment.
+  const PAYMENT = {
+    enabled: false,
+    label: '',
+    charge: async (continueNo) => true,
+  };
 
   // ---------- zones (by floor number) ----------
   const ZONES = [
@@ -147,7 +183,7 @@
   let creditT = 99;                 // seconds since "Developed by" side tag was triggered
   let playTime = 0, nextPromptAt = 40, barTimer = 0;
   const AUTHOR = 'Amanpreet Singh', EMAIL = 'singh.amanpreet04@gmail.com';
-  let gameOverAt = 0, flash = 0;
+  let gameOverAt = 0, flash = 0, continuesUsed = 0;
   bestScore = +localStorage.getItem('skytower-best') || 0;
 
   // static decoration
@@ -197,7 +233,8 @@
     combo = 0; shake = 0; camPx = 0; flash = 0;
     state = 'play';
     lastZone = '';
-    hideBar();
+    continuesUsed = 0;
+    hideBar(); hideContinue();
     // dev hook: index.html?floor=60 starts with a pre-built tower (handy for previewing zones)
     const dbg = +new URLSearchParams(location.search).get('floor') || 0;
     for (let i = 1; i <= dbg; i++) blocks.push({ x: (VW - START_W) / 2, w: START_W, c: blockColor(i) });
@@ -222,6 +259,7 @@
       if (performance.now() - gameOverAt > 600) reset();
       return;
     }
+    if (state !== 'play') return;   // e.g. waiting on the "continue?" prompt
     const top = blocks[blocks.length - 1];
     const n = blocks.length;
     const left = Math.max(cur.x, top.x);
@@ -231,7 +269,7 @@
     if (overlap <= 0) {
       // total miss
       debris.push({ x: cur.x, w: cur.w, wy: n * H, vy: 0, vx: cur.dir * 40, c: cur.c, rot: 0, vr: cur.dir * 0.8 });
-      endGame();
+      if (continuesUsed < MAX_CONTINUES) offerContinue(); else endGame();
       return;
     }
 
@@ -266,6 +304,43 @@
     }
     spawn();
   }
+
+  // ---------- continue (limited to MAX_CONTINUES per run) ----------
+  const contEl = document.getElementById('cont'), contInfo = document.getElementById('contInfo');
+  const contBtn = document.getElementById('contBtn'), endBtn = document.getElementById('endBtn');
+  const contLeft = () => MAX_CONTINUES - continuesUsed;
+  function hideContinue() { contEl.classList.add('hide'); }
+
+  function offerContinue() {
+    state = 'continue';
+    shake = 6;
+    beep(180, 0.3, 'sawtooth', 0.1);
+    const floors = blocks.length - 1;
+    contInfo.textContent = `You're at floor ${floors}. ${contLeft()} continue${contLeft() === 1 ? '' : 's'} left this run. ` +
+      `After that, a miss sends you back to the start.`;
+    contBtn.textContent = PAYMENT.enabled && PAYMENT.label ? `Continue · ${PAYMENT.label}` : `Continue (${contLeft()} left)`;
+    contBtn.disabled = false;
+    hideBar();
+    setTimeout(() => { if (state === 'continue') contEl.classList.remove('hide'); }, 450);   // let the block fall first
+  }
+
+  contBtn.addEventListener('click', async () => {
+    if (state !== 'continue' || contBtn.disabled) return;
+    contBtn.disabled = true;
+    let paid = false;
+    try { paid = !PAYMENT.enabled || await PAYMENT.charge(continuesUsed + 1); } catch (e) { paid = false; }
+    if (state !== 'continue') return;
+    if (!paid) { contBtn.disabled = false; contInfo.textContent = 'Payment did not go through. Try again or end the run.'; return; }
+    continuesUsed++;
+    hideContinue();
+    combo = 0;
+    state = 'play';
+    spawn();                 // same tower, same width, fresh moving block
+    beep(660, 0.2, 'triangle');
+  });
+  endBtn.addEventListener('click', () => { if (state === 'continue') { hideContinue(); endGame(); } });
+  for (const t of ['pointerdown', 'keydown']) contEl.addEventListener(t, e => e.stopPropagation());
+  contEl.addEventListener('click', e => { if (e.target.tagName === 'BUTTON') e.target.blur(); });
 
   function endGame() {
     state = 'over';
@@ -616,6 +691,9 @@
     ctx.font = '600 15px system-ui, sans-serif';
     ctx.fillStyle = 'rgba(255,255,255,0.8)';
     ctx.fillText(`${zoneAt(floors).toUpperCase()}  ·  BEST ${bestScore}`, VW / 2, 106);
+    ctx.font = '600 13px system-ui, sans-serif';
+    ctx.fillStyle = contLeft() > 0 ? '#9fd0ff' : 'rgba(255,255,255,0.55)';
+    ctx.fillText('CONTINUES  ' + '●'.repeat(contLeft()) + '○'.repeat(continuesUsed), VW / 2, 126);
     ctx.shadowBlur = 0;
 
     // zone banner
