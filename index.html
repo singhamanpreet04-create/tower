@@ -8,7 +8,7 @@
   html, body { margin: 0; height: 100%; background: #000; overflow: hidden; touch-action: none; user-select: none; -webkit-user-select: none; }
   canvas { display: block; width: 100vw; height: 100vh; }
   #bar {
-    position: fixed; left: 50%; bottom: 18px; transform: translate(-50%, 0);
+    position: fixed; left: 50%; bottom: 44px; transform: translate(-50%, 0);
     display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: center;
     max-width: min(94vw, 560px); padding: 10px 14px; border-radius: 16px;
     background: rgba(10, 14, 30, 0.78); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
@@ -655,6 +655,63 @@
     }
 
     drawCreditTag();
+    drawWatermark();
+  }
+
+  // Permanent, subtle "Developed by Aman" watermark at the bottom of the screen
+  function drawWatermark() {
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    const fs = Math.max(11, 12 * scale);
+    const cx = cw / 2, y = ch - fs * 1.1;
+    ctx.textBaseline = 'middle';
+    ctx.shadowColor = 'rgba(0,0,0,0.7)'; ctx.shadowBlur = fs * 0.6;
+
+    // measure both parts so the whole mark is centred
+    ctx.font = `500 ${fs * 0.85}px system-ui, sans-serif`;
+    const a = 'DEVELOPED BY';
+    const gap = fs * 0.35, spacing = fs * 0.14;
+    const aw = ctx.measureText(a).width + spacing * (a.length - 1);
+    ctx.font = `800 ${fs * 1.15}px system-ui, sans-serif`;
+    const b = 'AMAN';
+    const bw = ctx.measureText(b).width + spacing * 1.4 * (b.length - 1);
+    const markW = fs * 1.1;                      // small star mark on the left
+    const total = markW + gap + aw + gap + bw;
+    let x = cx - total / 2;
+
+    // soft pill behind the mark so it stays readable over any photo
+    ctx.shadowBlur = 0; ctx.globalAlpha = 1;
+    ctx.fillStyle = 'rgba(5,8,20,0.45)';
+    ctx.strokeStyle = 'rgba(255,255,255,0.14)'; ctx.lineWidth = 1;
+    ctx.beginPath();
+    const px0 = x - fs * 0.8, pw = total + fs * 1.6, ph = fs * 2.1;
+    if (ctx.roundRect) ctx.roundRect(px0, y - ph / 2, pw, ph, ph / 2); else ctx.rect(px0, y - ph / 2, pw, ph);
+    ctx.fill(); ctx.stroke();
+    ctx.shadowColor = 'rgba(0,0,0,0.7)'; ctx.shadowBlur = fs * 0.6;
+
+    // star glyph
+    ctx.globalAlpha = 0.85;
+    ctx.fillStyle = '#ffe9a8';
+    ctx.beginPath();
+    const sx = x + markW / 2, sr = fs * 0.5;
+    for (let i = 0; i < 8; i++) {
+      const r = i % 2 === 0 ? sr : sr * 0.38, ang = (Math.PI / 4) * i - Math.PI / 2;
+      ctx.lineTo(sx + Math.cos(ang) * r, y + Math.sin(ang) * r);
+    }
+    ctx.closePath(); ctx.fill();
+    x += markW + gap;
+
+    // letter-spaced text
+    const spaced = (txt, px, sp) => { for (const ch of txt) { ctx.fillText(ch, px, y); px += ctx.measureText(ch).width + sp; } };
+    ctx.globalAlpha = 0.6; ctx.fillStyle = '#fff';
+    ctx.font = `500 ${fs * 0.85}px system-ui, sans-serif`;
+    spaced(a, x, spacing);
+    x += aw + gap;
+    ctx.globalAlpha = 0.9;
+    ctx.font = `800 ${fs * 1.15}px system-ui, sans-serif`;
+    ctx.shadowColor = 'rgba(130,170,255,0.8)'; ctx.shadowBlur = fs * 0.8;
+    spaced(b, x, spacing * 1.4);
+    ctx.restore();
   }
 
   // "Developed by Amanpreet Singh" slides in on the side whenever the atmosphere/zone changes
