@@ -280,15 +280,16 @@
 
   // ---------- real NASA / ESA photographs (assets/*.jpg) ----------
   const IMG = {};
-  ['cumulus', 'abovecloud', 'iss_sunrise', 'earthrise', 'earth', 'moon', 'venus', 'mars', 'jupiter', 'saturn',
+  ['skyline_city', 'sky_dramatic', 'cumulus', 'abovecloud', 'iss_sunrise', 'earthrise', 'earth', 'moon', 'venus', 'mars', 'jupiter', 'saturn',
    'uranus', 'neptune', 'milkyway_bg', 'milkyway', 'andromeda', 'sombrero', 'carina', 'pillars', 'deepfield', 'whirlpool']
     .forEach(k => { const im = new Image(); im.src = 'assets/' + k + '.jpg'; IMG[k] = im; });
   const ok = k => IMG[k] && IMG[k].complete && IMG[k].naturalWidth > 0;
 
   // Full-screen photo backdrops: [image, [fadeInStart, fullStart, fullEnd, fadeOutEnd] (floors), max alpha]
   const PHOTO_BG = [
-    ['cumulus',      [-5, 0, 10, 18],     0.85],
-    ['abovecloud',   [10, 18, 30, 38],    0.92],
+    ['cumulus',      [-5, 0, 6, 12],      0.85],
+    ['sky_dramatic', [5, 11, 22, 31],     0.88],     // golden light-rays through storm clouds (cloud layer)
+    ['abovecloud',   [22, 30, 32, 40],    0.92],
     ['iss_sunrise',  [28, 36, 44, 52],    0.95],
     ['earthrise',    [44, 50, 58, 72],    0.9],
     ['milkyway_bg',  [55, 70, 128, 142],  0.9],
@@ -335,6 +336,17 @@
   // ---------- state ----------
   let cw, ch, scale, viewH, baseY;
   let R3 = null, view3D = false;   // 3D renderer state (see the 3D section near the end)
+  // Interactive parallax: the view leans toward the mouse (desktop) or follows the phone's tilt, smoothed.
+  // The 3D camera, the photo backdrops and the clouds all read this, so the whole scene feels like it has depth.
+  const look = { x: 0, y: 0, tx: 0, ty: 0 };
+  addEventListener('pointermove', e => {
+    if (e.pointerType === 'touch') return;
+    look.tx = clamp((e.clientX / innerWidth - 0.5) * 2, -1, 1); look.ty = clamp((e.clientY / innerHeight - 0.5) * 2, -1, 1);
+  });
+  addEventListener('deviceorientation', e => {
+    if (e.gamma == null) return;
+    look.tx = clamp(e.gamma / 22, -1, 1); look.ty = clamp(((e.beta || 55) - 55) / 22, -1, 1);
+  });
   let blocks, cur, debris, popups, rings, combo, state, camPx, shake, bestScore;
   let zoneBanner = { text: '', t: 0 }, lastZone = '';
   let creditT = 99;                 // seconds since "Developed by" side tag was triggered
@@ -402,7 +414,6 @@
              b: Array.from({ length: 4 + Math.floor(Math.random() * 4) }, (_, i) => ({ ox: -Math.abs(i - 2) * 9 * dir, oy: (i - 2) * 5, ph: rnd(0, 6.28) })) };
   });
   const PLANES = Array.from({ length: 2 }, (_, i) => ({ a: rnd(15, 30), x: rnd(0, VW), d: 0.75, v: (i ? -1 : 1) * rnd(55, 85) }));
-  const SATS = Array.from({ length: 6 }, () => ({ a: rnd(36, 72), x: rnd(0, VW), d: rnd(0.35, 0.8), v: rnd(5, 12) * (Math.random() < 0.5 ? 1 : -1), ph: rnd(0, 6.28), rot: rnd(-0.5, 0.5) }));
   const AURORA = Array.from({ length: 3 }, (_, i) => ({ a: 28 + i * 3, hue: 130 + i * 55, ph: rnd(0, 6.28), h: rnd(110, 170) }));
   let meteors = [];
 
@@ -792,6 +803,23 @@
   function sy(wy) { return PX(VW / 2, wy).y; }          // world px -> logical screen y (along the tower's centre line)
   const camFloors = () => camPx / H;
 
+  // the skyline photo with its sky edge feathered out, so it melts into the sky gradient (built once)
+  // The band is cropped to the screen size (rebuilt only when the window size changes).
+  let skylineFeather = null, skylineKey = '';
+  function skylineCanvas(destW, destH) {          // destW / destH: logical size it will be drawn at
+    if (!ok('skyline_city')) return null;
+    const key = `${Math.round(destW)}x${Math.round(destH)}`;
+    if (skylineFeather && key === skylineKey) return skylineFeather;
+    const im = IMG.skyline_city, sw = im.naturalWidth;
+    const sh = Math.min(im.naturalHeight * 0.84, sw * destH / destW), sy0 = Math.max(0, im.naturalHeight * 0.84 - sh);   // keep the buildings, drop the river
+    const c = document.createElement('canvas'); c.width = Math.round(destW * scale); c.height = Math.round(destH * scale);
+    const g = c.getContext('2d'); g.drawImage(im, 0, sy0, sw, sh, 0, 0, c.width, c.height);
+    g.globalCompositeOperation = 'destination-in';
+    const m = g.createLinearGradient(0, 0, 0, c.height); m.addColorStop(0, 'rgba(0,0,0,0)'); m.addColorStop(0.4, 'rgba(0,0,0,1)'); m.addColorStop(1, 'rgba(0,0,0,1)');
+    g.fillStyle = m; g.fillRect(0, 0, c.width, c.height);
+    skylineKey = key;
+    return (skylineFeather = c);
+  }
   // screen y (logical) of the horizon: far edge of the 3D ground, or the ground line in 2D mode
   function horizonY() {
     if (!view3D) return sy(0) - 30;
@@ -817,6 +845,16 @@
         ctx.beginPath();
         for (let x = -60; x <= VW + 60; x += 12) { const r = ridge(m, x); if (r > m.amp[1] * 0.8) ctx.rect(x - 6, base - r, 12, Math.min(8, r - m.amp[1] * 0.8)); }
         ctx.fill();
+      }
+    }
+    // real photograph of a city skyline on the horizon (blue hour), leaning with the mouse / tilt; fades as you rise
+    const sa = clamp(1 - (f - 1) / 11, 0, 1) * 0.92;
+    if (sa > 0.01) {
+      const W = (cw / scale) * 1.2, Hh = Math.max(150, viewH * 0.27), sk = skylineCanvas(W, Hh);
+      if (sk) {
+        ctx.globalAlpha = sa;
+        ctx.drawImage(sk, VW / 2 - W / 2 - look.x * W * 0.08, horizonY() + 6 - Hh + camPx * 0.05 - look.y * 8, W, Hh);   // pans with the mouse / tilt
+        ctx.globalAlpha = 1;
       }
     }
     // rainbow on clear days (parallax: slides down slowly as you climb)
@@ -874,21 +912,11 @@
     }
     ctx.stroke();
   }
-  function drawSatellite(x, y, S, t) {
-    ctx.save(); ctx.translate(x, y); ctx.rotate(S.rot); ctx.scale(S.d + 0.3, S.d + 0.3);
-    ctx.fillStyle = '#d9b44a'; ctx.fillRect(-4, -3, 8, 6);
-    ctx.fillStyle = '#3a68c8';
-    ctx.fillRect(-17, -2.5, 12, 5); ctx.fillRect(5, -2.5, 12, 5);
-    ctx.strokeStyle = 'rgba(200,225,255,0.6)'; ctx.lineWidth = 0.6;
-    ctx.beginPath(); for (const px of [-14, -11, -8, 8, 11, 14]) { ctx.moveTo(px, -2.5); ctx.lineTo(px, 2.5); } ctx.stroke();
-    if (Math.sin(t * 3 + S.ph) > 0.6) { ctx.fillStyle = '#ff5a5a'; ctx.beginPath(); ctx.arc(0, -5, 1.6, 0, 6.283); ctx.fill(); }
-    ctx.restore();
-  }
 
   // in front of the planets/clouds: balloons, birds, planes, satellites, shooting stars
   function drawNearScenery(f, t) {
     const nowMs = performance.now(), dt = Math.min(0.05, (nowMs - (drawNearScenery.t || nowMs)) / 1000); drawNearScenery.t = nowMs;
-    const ba = clamp(1 - (f - 18) / 12, 0, 1);
+    const ba = clamp(1 - (f - 14) / 8, 0, 1);                   // 2D fallback: birds/balloons stay in the lower atmosphere
     if (!view3D && ba > 0.01) {            // (in 3D mode these are real 3D objects instead)
       ctx.save(); ctx.globalAlpha = ba;
       for (const B of BALLOONS) {
@@ -900,16 +928,10 @@
       for (const F of FLOCKS) { F.x += F.v * dt; const y = altY(F.a, F.d); if (y > -30 && y < viewH + 30) drawFlock(F, y, t); }
       ctx.restore();
     }
-    const pa = clamp((f - 8) / 6, 0, 1) * clamp((38 - f) / 8, 0, 1);
+    const pa = clamp((f - 8) / 6, 0, 1) * clamp((25 - f) / 6, 0, 1);
     if (!view3D && pa > 0.01) {
       ctx.save(); ctx.globalAlpha = pa;
       for (const P of PLANES) { P.x += P.v * dt; const y = altY(P.a, P.d); if (y > -20 && y < viewH + 20) drawPlane(wrapX(P.x, 160), y, Math.sign(P.v)); }
-      ctx.restore();
-    }
-    const sa = clamp((f - 34) / 6, 0, 1) * clamp((86 - f) / 10, 0, 1);
-    if (sa > 0.01) {
-      ctx.save(); ctx.globalAlpha = sa;
-      for (const S of SATS) { S.x += S.v * dt; const y = altY(S.a, S.d); if (y > -30 && y < viewH + 30) drawSatellite(wrapX(S.x, 40), y, S, t); }
       ctx.restore();
     }
     if (meteors.length) {                                  // shooting stars (spawned in updateExtras)
@@ -942,8 +964,8 @@
       const k = Math.max(cw / im.naturalWidth, ch / im.naturalHeight) * zoom;
       const dw = im.naturalWidth * k, dh = im.naturalHeight * k;
       const slackX = dw - cw, slackY = dh - ch;
-      const ox = -slackX / 2 + Math.sin(tNow / 25 + key.length) * slackX * 0.4;
-      const oy = -slackY / 2 + Math.sin(camPx / 900 + key.length) * slackY * 0.4;
+      const ox = -slackX / 2 + Math.sin(tNow / 25 + key.length) * slackX * 0.3 - look.x * slackX * 0.3;
+      const oy = -slackY / 2 + Math.sin(camPx / 900 + key.length) * slackY * 0.4 - look.y * slackY * 0.2;
       ctx.globalAlpha = clamp(alpha, 0, 1) * maxA;
       ctx.drawImage(im, ox, oy, dw, dh);
     }
@@ -990,7 +1012,7 @@
         const y = baseY - (c.a * H - camPx) * c.d + Math.sin(tNow * 0.25 + c.ph) * 3 * c.d;
         if (y + h / 2 < 0 || y - h / 2 > viewH) continue;
         ctx.globalAlpha = ca * (0.35 + 0.6 * c.d);
-        ctx.drawImage(spr, c.x - w / 2, y - h / 2, w, h);
+        ctx.drawImage(spr, c.x - w / 2 - look.x * 34 * c.d, y - h / 2 - look.y * 10 * c.d, w, h);   // nearer clouds shift more with the mouse / tilt
       }
       ctx.globalAlpha = 1;
     }
@@ -2394,12 +2416,12 @@
       let x = rnd(-1, 1) * (40 + (-z) * 0.55);
       if (Math.abs(x) < 12 && z > -90) x += x < 0 ? -16 : 16;         // keep the view behind the tower fairly open
       const mat = tall[i % 4], w = rnd(3, 6.5), d = rnd(3, 6.5);
-      const h = ring === 0 ? rnd(8, 26) : ring === 1 ? rnd(16, 46) : rnd(24, 64);
-      const tier = h > 16 && Math.random() < 0.7;
+      const h = ring === 0 ? rnd(6, 16) : ring === 1 ? rnd(10, 20) : rnd(12, 24);   // all rooftops stay well below the airliners' cruising height
+      const tier = h > 14 && Math.random() < 0.7;
       const bodyH = tier ? h * 0.72 : h;
       box(w, bodyH, d, -0.02, mat, x, z, gt);
       if (tier) box(w * 0.62, h * 0.28, d * 0.62, bodyH, mat, x, z, gt);   // narrower upper tier
-      if (h > 24 && Math.random() < 0.8) {                             // antenna with a blinking red light
+      if (h > 13 && Math.random() < 0.8) {                             // antenna with a blinking red light
         const top = h + 0.0, ah = rnd(2.5, 5);
         const ant = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.1, ah, 5), new THREE.MeshLambertMaterial({ color: 0x8c96a6 }));
         ant.position.set(x, top + ah / 2, z); gt.add(ant);
@@ -2463,7 +2485,7 @@
     return g;
   }
   function buildSkyLife(scene) {
-    const L = { clouds: [], flocks: [], planes: [], balloons: [], rocks: [], root: new THREE.Group() };
+    const L = { clouds: [], flocks: [], planes: [], balloons: [], root: new THREE.Group() };
     scene.add(L.root);
     // cloud banks: sprites at many depths. Far ones barely move on screen, near ones whoosh past (and cross in front of the tower)
     const ctex = CLOUD_SPR.map(c => new THREE.CanvasTexture(c));
@@ -2472,15 +2494,15 @@
       const w = near ? rnd(12, 20) : rnd(10, 28) * (1 + (-z) / 110);
       const mat = new THREE.SpriteMaterial({ map: ctex[i % ctex.length], transparent: true, depthWrite: false, fog: false, opacity: near ? 0.38 : rnd(0.6, 0.92) });
       const s = new THREE.Sprite(mat); s.scale.set(w, w * 0.5, 1);
-      s.position.set(rnd(-90, 90), rnd(4, 48), z); s.userData = { base: mat.opacity, v: rnd(0.2, 0.7) * (Math.random() < 0.5 ? 1 : -1) };
+      s.position.set(rnd(-90, 90), rnd(10, 42), z); s.userData = { base: mat.opacity, v: rnd(0.2, 0.7) * (Math.random() < 0.5 ? 1 : -1) };
       L.root.add(s); L.clouds.push(s);
     }
     // birds: V-formation flocks, each at its own altitude, depth and speed
     const bodyG = new THREE.SphereGeometry(0.17, 8, 6);
-    const wingG = new THREE.BufferGeometry(); wingG.setAttribute('position', new THREE.Float32BufferAttribute([0.18, 0, 0, -0.22, 0, 0, -0.04, 0, 0.8], 3)); wingG.computeVertexNormals();
-    const birdMat = new THREE.MeshLambertMaterial({ color: 0x34445e, emissive: 0x141b27, side: THREE.DoubleSide });
+    const wingG = new THREE.BufferGeometry(); wingG.setAttribute('position', new THREE.Float32BufferAttribute([0.3, 0, 0, -0.34, 0, 0, -0.12, 0, 1.0], 3)); wingG.computeVertexNormals();
+    const birdMat = new THREE.MeshLambertMaterial({ color: 0xeef2f8, emissive: 0x3a4252, side: THREE.DoubleSide });
     for (let i = 0; i < 10; i++) {
-      const dir = Math.random() < 0.5 ? 1 : -1, n = 5 + (i % 4), fl = { a: 3 + i * 3.6 + rnd(0, 2), x: rnd(-60, 60), z: rnd(-34, 9), v: dir * rnd(3, 5.5), dir, birds: [] };
+      const dir = Math.random() < 0.5 ? 1 : -1, n = 5 + (i % 4), fl = { a: 3 + i * 1.7 + rnd(0, 1.5), x: rnd(-60, 60), z: rnd(-34, 9), v: dir * rnd(3, 5.5), dir, birds: [] };
       for (let b = 0; b < n; b++) {
         const g = new THREE.Group(); const body = new THREE.Mesh(bodyG, birdMat); body.scale.set(1.7, 0.7, 0.7); g.add(body);
         const wl = new THREE.Mesh(wingG, birdMat), wr = new THREE.Mesh(wingG, birdMat); wr.scale.z = -1; g.add(wl, wr);
@@ -2494,21 +2516,12 @@
     for (let i = 0; i < 6; i++) {
       const g = buildPlane(), dir = i % 2 ? -1 : 1;
       g.rotation.y = dir > 0 ? 0 : Math.PI; L.root.add(g);
-      L.planes.push({ g, a: 13 + i * 6.5 + rnd(0, 3), x: rnd(-90, 90), z: rnd(-95, -35), v: dir * rnd(6, 10) });
+      L.planes.push({ g, a: 30 + i * 1.7 + rnd(0, 1), x: rnd(-90, 90), z: rnd(-95, -35), v: dir * rnd(6, 10) });
     }
     // hot-air balloons
     for (let i = 0; i < 8; i++) {
       const g = buildBalloon(); L.root.add(g);
-      L.balloons.push({ g, a: 4 + i * 3.6 + rnd(0, 2), x: rnd(-45, 45), z: rnd(-38, -9), v: rnd(0.3, 0.8) * (Math.random() < 0.5 ? 1 : -1), ph: rnd(0, 6.28) });
-    }
-    // asteroids drifting in space
-    const rockMat = new THREE.MeshLambertMaterial({ color: 0x8a7e72, emissive: 0x15110d, flatShading: true });
-    for (let i = 0; i < 18; i++) {
-      const geo = new THREE.IcosahedronGeometry(1, 1), p = geo.attributes.position, sd = rnd(0, 9);
-      for (let k = 0; k < p.count; k++) { const x = p.getX(k), y = p.getY(k), z = p.getZ(k), s = 1 + 0.28 * Math.sin(x * 6.1 + y * 4.7 + z * 3.3 + sd); p.setXYZ(k, x * s, y * s, z * s); }
-      geo.computeVertexNormals();
-      const m = new THREE.Mesh(geo, rockMat), sc = rnd(0.5, 2.6); m.scale.setScalar(sc);
-      L.root.add(m); L.rocks.push({ m, a: 50 + i * 5 + rnd(0, 4), x: rnd(-48, 48), z: rnd(-70, 7), sp: new THREE.Vector3(rnd(-0.6, 0.6), rnd(-0.6, 0.6), rnd(-0.6, 0.6)), v: rnd(0.2, 0.9) * (Math.random() < 0.5 ? 1 : -1) });
+      L.balloons.push({ g, a: 4 + i * 1.6 + rnd(0, 1.5), x: rnd(-45, 45), z: rnd(-38, -9), v: rnd(0.3, 0.8) * (Math.random() < 0.5 ? 1 : -1), ph: rnd(0, 6.28) });
     }
     return L;
   }
@@ -2518,16 +2531,18 @@
     const showSky = !sea || f > 86;
     L.root.visible = showSky; if (!showSky) return;
     const cloudA = clamp(1 - (f - 30) / 14, 0, 1);
-    const air = f < 44;                                              // planes, birds and balloons only exist in the atmosphere
-    for (const fl of L.flocks) for (const b of fl.birds) b.g.visible = air;
-    for (const p of L.planes) p.g.visible = air;
-    for (const b of L.balloons) b.g.visible = air;
+    // planes, birds and balloons belong to the lower atmosphere: they shrink away before the stratosphere, so
+    // above the clouds / in space there is nothing but stars, planets and aliens
+    const air = clamp((25 - f) / 6, 0, 1);
+    for (const fl of L.flocks) for (const b of fl.birds) { b.g.visible = air > 0.01; b.g.scale.setScalar(1.25 * air); }
+    for (const p of L.planes) { p.g.visible = air > 0.01; p.g.scale.setScalar(1.3 * air); }
+    for (const b of L.balloons) { b.g.visible = air > 0.01; b.g.scale.setScalar(air); }
     for (const s of L.clouds) { s.position.x = wrapU(s.position.x + s.userData.v * dt, 100); s.material.opacity = s.userData.base * cloudA; s.visible = cloudA > 0.02; }
     for (const fl of L.flocks) {
       fl.x = wrapU(fl.x + fl.v * dt, 70);
       for (const b of fl.birds) {
         b.g.position.set(fl.x + b.ox * fl.dir, fl.a + b.oy + Math.sin(t * 1.5 + b.ph) * 0.18, fl.z + b.oz);
-        const fp = 0.55 + Math.sin(t * 9 + b.ph) * 0.65;            // wings held in a V and flapping around it
+        const fp = 0.15 + Math.sin(t * 8 + b.ph) * 0.7;             // wings flap around an almost level glide
         b.wl.rotation.x = -fp; b.wr.rotation.x = fp;
       }
     }
@@ -2536,12 +2551,6 @@
       b.x = wrapU(b.x + b.v * dt, 60);
       b.g.position.set(b.x, b.a + Math.sin(t * 0.5 + b.ph) * 0.5, b.z); b.g.rotation.y = t * 0.1 + b.ph;
       b.g.userData.flame.visible = Math.sin(t * 7 + b.ph) > -0.3;
-    }
-    const space = f > 38 && !sea;
-    for (const r of L.rocks) {
-      r.m.visible = space; if (!space) continue;
-      r.x = wrapU(r.x + r.v * dt, 60);
-      r.m.position.set(r.x, r.a, r.z); r.m.rotation.x += r.sp.x * dt; r.m.rotation.y += r.sp.y * dt; r.m.rotation.z += r.sp.z * dt;
     }
   }
 
@@ -2626,7 +2635,7 @@
     c.fov = fov; c.aspect = cw / ch; c.updateProjectionMatrix();
     const wideRoom = (cw / scale) / VW;                                       // 1 on a phone, larger on wide screens
     const dist = (unitsH / 2) / Math.tan(fov * Math.PI / 360) * clamp(1.16 - (wideRoom - 1) * 0.3, 1, 1.16);   // extra margin only where the width is tight
-    const yaw = 0.34 + 0.035 * Math.sin(t * 0.25), pitch = 0.2;
+    const yaw = 0.34 + 0.035 * Math.sin(t * 0.25) + look.x * 0.13, pitch = 0.14 - look.y * 0.05;   // the camera leans with the mouse / tilt
     const ty = (camPx + 0.24 * viewH) / H;                                    // same framing as the 2D camera
     const sk = (shake * 0.02 + quakeAmt * 0.07);
     c.position.set(Math.sin(yaw) * Math.cos(pitch) * dist + rnd(-sk, sk), ty + Math.sin(pitch) * dist + rnd(-sk, sk), Math.cos(yaw) * Math.cos(pitch) * dist);
@@ -2756,7 +2765,7 @@
   function sync3D(t) {
     const sea = envId === 'sea';
     const cf = camFloors();
-    const fa = clamp(1 - (cf - 9) / 8, 0, 1), gv = fa > 0.01;                        // the ground itself melts away between floor ~9 and ~17 (no hard horizon in the sky)
+    const fa = clamp(1 - (cf - 3) / 6, 0, 1), gv = fa > 0.01;                        // the ground itself melts away between floor ~3 and ~9 (no hard horizon in the sky)
     const ft = clamp(1 - (cf - 9) / 22, 0, 1);                                        // houses + skyscrapers linger until ~31, so you climb past them
     for (const m of R3.fade) { m.opacity = fa; m.transparent = fa < 0.999; m.depthWrite = fa > 0.999; }
     for (const m of R3.fadeTall) { m.opacity = ft; m.transparent = ft < 0.999; m.depthWrite = ft > 0.999; }
@@ -2830,6 +2839,7 @@
     const dt = Math.min(0.05, (now - last) / 1000); last = now;
     if (!paused) update(dt);
     syncPauseBtn();
+    const lk = 1 - Math.exp(-dt * 5); look.x += (look.tx - look.x) * lk; look.y += (look.ty - look.y) * lk;
     if (view3D) {
       try {
         const t = now / 1000;

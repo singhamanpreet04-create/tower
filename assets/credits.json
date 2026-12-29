@@ -70,5 +70,13 @@
  "whirlpool": {
   "file": "Messier51 sRGB.jpg",
   "license": "Public domain"
+ },
+ "skyline_city": {
+  "file": "Blue Hour Shot Of Pittsburgh (247893581).jpeg",
+  "license": "CC0"
+ },
+ "sky_dramatic": {
+  "file": "Dramatic sky over Moray Firth.jpg",
+  "license": "CC0"
  }
 }
